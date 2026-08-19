@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quick Filler — Transcrição de Documentos</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background-color: #f4f6f9; margin: 0; padding: 20px; color: #333; }
+    
+    header { background: #fff; padding: 15px 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
+    h1 { margin: 0; font-size: 1.2rem; color: #173772; }
+    
+    .controls { display: flex; gap: 10px; align-items: center; }
+    select, input[type="file"], button { padding: 8px 12px; border-radius: 4px; border: 1px solid #ccc; font-size: 0.9rem; }
+    button { background-color: #173772; color: white; border: none; cursor: pointer; font-weight: 600; }
+    button:hover { background-color: #0f254e; }
+    button.save-btn { background-color: #28a745; }
+    button.save-btn:hover { background-color: #218838; }
+
+    .main-container { display: flex; gap: 20px; height: calc(100vh - 110px); }
+    
+    /* Painel do PDF */
+    .pdf-panel { flex: 1; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+    iframe { width: 100%; height: 100%; border: none; }
+
+    /* Painel da Tabela */
+    .table-panel { flex: 1.2; background: #fff; border-radius: 8px; padding: 20px; overflow-y: auto; box-shadow: 0 2px 4px rgba(0,0,0,0.05); display: flex; flex-direction: column; }
+    .table-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+    
+    .table-wrapper { overflow-x: auto; flex: 1; border: 1px solid #dee2e6; border-radius: 4px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { border: 1px solid #dee2e6; padding: 8px; text-align: left; }
+    th { background-color: #173772; color: white; position: sticky; top: 0; }
+    
+    td[contenteditable="true"]:focus { outline: 2px solid #173772; background-color: #fff; }
+
+    /* Destaques do Desafio */
+    tr.warning { background-color: #fff3cd !important; } /* Amarelo: ?, ímpar, vazio */
+    tr.danger { background-color: #f8d7da !important; }  /* Vermelho: Sequência incorreta */
+    tr.danger td:first-child { border-left: 5px solid #dc3545 !important; }
+
+    .status-badge { font-size: 0.8rem; padding: 4px 8px; border-radius: 4px; background: #e9ecef; }
+    .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(0,0,0,0.1); border-left-color: #173772; border-radius: 50%; animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Quick Filler — Transcrição de Documentos</h1>
+    <div class="controls">
+      <input type="file" id="pdfFile" accept="application/pdf">
+      <select id="docType">
+        <option value="holerite">Holerite</option>
+        <option value="cartao-ponto">Cartão de Ponto</option>
+      </select>
+      <button id="btnProcess" onclick="enviarDocumento()">Enviar PDF</button>
+    </div>
+  </header>
+
+  <div class="main-container">
+    <!-- Visualizador do PDF -->
+    <div class="pdf-panel">
+      <iframe id="pdfViewer" src="about:blank"></iframe>
+    </div>
+
+    <!-- Tabela Editável -->
+    <div class="table-panel">
+      <div class="table-header">
+        <h2>Revisão dos Dados</h2>
+        <span id="statusBadge" class="status-badge">Aguardando arquivo</span>
+        <div class="controls" id="tableActions" style="display: none;">
+          <button class="save-btn" onclick="salvarEdicoes()">Salvar</button>
+          <button onclick="baixarPlanilha('xlsx')">Baixar .XLSX</button>
+        </div>
+      </div>
+
+      <div class="table-wrapper">
+        <table id="dataTable">
+          <thead><tr id="tableHead"><th>Selecione e envie um PDF para começar.</th></tr></thead>
+          <tbody id="tableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API_URL = "http://127.0.0.1:8000/api/transcricoes";
+    let currentJobId = null;
+    let currentData = null;
+    let currentType = null;
+
+    async function enviarDocumento() {
+      const fileInput = document.getElementById("pdfFile");
+      const docType = document.getElementById("docType").value;
+
+      if (!fileInput.files[0]) {
+        alert("Por favor, selecione um arquivo PDF.");
+        return;
+      }
+
+      const file = fileInput.files[0];
+      
+      // Carrega PDF no iframe
+      document.getElementById("pdfViewer").src = URL.createObjectURL(file);
+      updateStatus("Processando OCR...", true);
+
+      const formData = new FormData();
+      formData.append("arquivo", file);
+      formData.append("tipo", docType);
+
+      try {
+        const response = await fetch(API_URL, { method: "POST", body: formData });
+        const res = await response.json();
+        currentJobId = res.id;
+        currentType = docType;
+
+        pollStatus(currentJobId);
+      } catch (err) {
+        alert("Erro ao enviar o arquivo para o backend.");
+        updateStatus("Erro no envio", false);
+      }
+    }
+
+    async function pollStatus(jobId) {
+      const interval = setInterval(async () => {
+        try {
+          const res = await fetch(`${API_URL}/${jobId}`);
+          const data = await res.json();
+
+          if (data.status === "concluido") {
+            clearInterval(interval);
+            currentData = data.value;
+            updateStatus("Concluído", false);
+            document.getElementById("tableActions").style.display = "flex";
+            renderizarTabela(currentData, currentType);
+          } else if (data.status === "erro") {
+            clearInterval(interval);
+            alert("Erro durante o processamento: " + data.erro);
+            updateStatus("Erro de Leitura", false);
+          }
+        } catch (e) {
+          clearInterval(interval);
+          updateStatus("Erro de Conexão", false);
+        }
+      }, 1500);
+    }
+
+    function updateStatus(text, loading) {
+      const badge = document.getElementById("statusBadge");
+      badge.innerHTML = loading ? `<span class="spinner"></span> ${text}` : text;
+    }
+
+    function renderizarTabela(data, tipo) {
+      const thead = document.getElementById("tableHead");
+      const tbody = document.getElementById("tableBody");
+      thead.innerHTML = "";
+      tbody.innerHTML = "";
+
+      if (tipo === "holerite") {
+        // Coleta todas as verbas distintas
+        const verbasLabels = [];
+        data.pages.forEach(p => {
+          (p.fields || []).forEach(f => {
+            if (f.label && !verbasLabels.includes(f.label)) verbasLabels.push(f.label);
+          });
+        });
+
+        // Cabeçalho
+        let headerHTML = "<th>Pág.</th><th>Mês</th><th>Ano</th>";
+        verbasLabels.forEach(lbl => headerHTML += `<th>${lbl}</th>`);
+        thead.innerHTML = headerHTML;
+
+        // Linhas e Regras de Destaque
+        let prevMonthNum = null;
+
+        data.pages.forEach((p, idx) => {
+          const tr = document.createElement("tr");
+          let isWarning = false;
+          let isDanger = false;
+
+          // Regra Amarelo: Página vazia ou algum '?' na página
+          const hasQuestion = JSON.stringify(p).includes("?");
+          const isEmpty = (!p.fields || p.fields.length === 0) && (!p.bases || p.bases.length === 0);
+          if (hasQuestion || isEmpty) isWarning = true;
+
+          // Regra Vermelho: Mês não sequencial
+          const currentMonthNum = parseInt(p.month, 10);
+          if (!isNaN(currentMonthNum)) {
+            if (prevMonthNum !== null) {
+              const expected = prevMonthNum === 12 ? 1 : prevMonthNum + 1;
+              if (currentMonthNum !== expected) isDanger = true;
+            }
+            prevMonthNum = currentMonthNum;
+          }
+
+          if (isDanger) tr.className = "danger";
+          else if (isWarning) tr.className = "warning";
+
+          let rowHTML = `<td contenteditable="true">${p.page}</td><td contenteditable="true">${p.month}</td><td contenteditable="true">${p.year}</td>`;
+          const fieldsMap = {};
+          (p.fields || []).forEach(f => fieldsMap[f.label] = f.value);
+
+          verbasLabels.forEach(lbl => {
+            rowHTML += `<td contenteditable="true">${fieldsMap[lbl] || ""}</td>`;
+          });
+
+          tr.innerHTML = rowHTML;
+          tbody.appendChild(tr);
+        });
+
+      } else {
+        // Cartão de Ponto
+        thead.innerHTML = "<th>Data</th><th>Entrada 1</th><th>Saída 1</th><th>Entrada 2</th><th>Saída 2</th>";
+        
+        data.pages.forEach(p => {
+          (p.days || []).forEach(day => {
+            const tr = document.createElement("tr");
+            let isWarning = false;
+
+            // Regra Amarelo: Batidas ímpares ou '?'
+            if (day.punches.length % 2 !== 0 || JSON.stringify(day).includes("?")) {
+              isWarning = true;
+            }
+
+            if (isWarning) tr.className = "warning";
+
+            let rowHTML = `<td contenteditable="true">${day.date_raw}</td>`;
+            for (let i = 0; i < 4; i++) {
+              const p_val = day.punches[i] ? day.punches[i].time_hhmm : "";
+              rowHTML += `<td contenteditable="true">${p_val}</td>`;
+            }
+            tr.innerHTML = rowHTML;
+            tbody.appendChild(tr);
+          });
+        });
+      }
+    }
+
+    async function salvarEdicoes() {
+      if (!currentJobId) return;
+
+      // Atualiza o JSON baseado nos dados editados na tabela
+      const rows = document.querySelectorAll("#tableBody tr");
+      if (currentType === "holerite") {
+        rows.forEach((tr, idx) => {
+          const cells = tr.querySelectorAll("td");
+          if (currentData.pages[idx]) {
+            currentData.pages[idx].month = cells[1].innerText.trim();
+            currentData.pages[idx].year = cells[2].innerText.trim();
+          }
+        });
+      }
+
+      try {
+        await fetch(`${API_URL}/${currentJobId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ value: currentData })
+        });
+        alert("Alterações salvas no servidor com sucesso!");
+      } catch (e) {
+        alert("Erro ao salvar edições.");
+      }
+    }
+
+    function baixarPlanilha(formato) {
+      if (!currentJobId) return;
+      window.open(`http://127.0.0.1:8000/api/transcricoes/${currentJobId}/planilha?formato=${formato}`, "_blank");
+    }
+  </script>
+</body>
+</html>

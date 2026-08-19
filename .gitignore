@@ -1,0 +1,21 @@
+# Ambiente Virtual Python
+venv/
+.venv/
+env/
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Arquivos de Uploads / Temporários do Teste
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Arquivos de Sistema
+.DS_Store
+Thumbs.db
+
+# Configurações de IDE
+.vscode/
+.idea/
